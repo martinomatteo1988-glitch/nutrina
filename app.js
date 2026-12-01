@@ -180,8 +180,13 @@
     return `<div class="page-h"><div><h1>${title}</h1>${sub ? `<p>${sub}</p>` : ''}</div>${actions ? `<div class="page-actions">${actions}</div>` : ''}</div>`;
   }
 
-  /* schede a tab: le sezioni restano tutte nella pagina, si mostra solo quella attiva */
+  /* schede a tab: le sezioni restano tutte nella pagina, si mostra solo quella attiva.
+     Con "Vista completa" si vedono tutte, una sotto l'altra; i pulsanti in alto portano alla sezione. */
   function tabs(route, list) {
+    if (state.ui.espanso) {
+      return `<div class="tabbed is-full" data-route="${route}"><nav class="tabs" aria-label="Vai alla sezione"><span class="tabs-l" aria-hidden="true">Vai a</span>${list.map(([id, l], i) => `<button type="button" class="tab" data-act="jump" data-pane="pane_${id}"><span class="tab-n">${i + 1}</span>${l}</button>`).join('')}</nav>` +
+        list.map(([id, l, body], i) => `<section class="tabpane" id="pane_${id}" data-pane="${id}" aria-labelledby="ph_${id}"><h2 class="pane-h" id="ph_${id}"><span class="tab-n">${i + 1}</span>${l}</h2>${body}</section>`).join('') + '</div>';
+    }
     const scelta = state.ui.tab[route];
     const act = list.some((t) => t[0] === scelta) ? scelta : list[0][0];
     return `<div class="tabbed"><div class="tabs" role="tablist" aria-label="Sezioni della scheda">${list.map(([id, l], i) => `<button type="button" role="tab" class="tab${id === act ? ' is-active' : ''}" id="tab_${id}" aria-controls="pane_${id}" aria-selected="${id === act}" tabindex="${id === act ? 0 : -1}" data-act="tab" data-route="${route}" data-tab="${id}"><span class="tab-n">${i + 1}</span>${l}</button>`).join('')}</div>` +
@@ -1518,7 +1523,52 @@
     if (t.dataset.k && t.hasAttribute('data-rerender') && isTesto(t)) rerender();
   });
   $bar.addEventListener('change', (e) => { if (e.target.id === 'pb-sel') { state.currentId = e.target.value; save(); render(); } });
-  if ($esp) $esp.addEventListener('change', () => { state.ui.espanso = $esp.checked; save(); rerender(); });
+  /* altezza della barra che resta fissa in alto: quella del paziente; sotto i 960 px (come in styles.css) il menu */
+  function sopraFissa() {
+    const f = matchMedia('(max-width: 960px)').matches ? document.querySelector('.side-nav') : $bar;
+    return f && !f.hidden ? f.getBoundingClientRect().height : 0;
+  }
+  /* porta un elemento in cima allo schermo, appena sotto la barra fissa; restituisce dove arriva la pagina */
+  function portaA(el, liscio) {
+    const max = document.documentElement.scrollHeight - window.innerHeight;
+    const top = Math.max(0, Math.min(max, el.getBoundingClientRect().top + window.scrollY - sopraFissa() - 12));
+    window.scrollTo({ top, behavior: liscio && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'auto' });
+    return top;
+  }
+  let salto = null;   // ultima sezione raggiunta con i pulsanti "Vai a" della Vista completa
+  /* in Vista completa, la sezione che si sta guardando: quella raggiunta con "Vai a" se poi non si è scorso
+     (le ultime sezioni possono non arrivare in cima), altrimenti l'ultima che comincia nel primo terzo dello schermo */
+  function sezioneInVista(box) {
+    const panes = [...box.querySelectorAll(':scope > .tabpane')];
+    if (salto && panes.includes(salto.pane) && Math.abs(window.scrollY - salto.y) < 40) return salto.pane;
+    const linea = sopraFissa() + (window.innerHeight - sopraFissa()) / 3;
+    return panes.filter((p, i) => i === 0 || p.getBoundingClientRect().top <= linea).pop();
+  }
+
+  /* "Vista completa": tutte le sezioni delle schede in una pagina e i riquadri per esperti aperti.
+     Passando da una vista all'altra, la sezione che si stava guardando resta in cima allo schermo. */
+  if ($esp) $esp.addEventListener('change', () => {
+    const prima = $view.querySelector('.tabbed');
+    let sez = null, primaSez = true, fuori = false;
+    if (prima) {
+      if (prima.classList.contains('is-full')) {             // verso la vista essenziale: la sezione in vista diventa la tab attiva
+        sez = sezioneInVista(prima);
+        state.ui.tab[prima.dataset.route] = sez.dataset.pane;
+      } else sez = prima.querySelector(':scope > .tabpane:not([hidden])');
+      primaSez = sez === prima.querySelector(':scope > .tabpane');
+      fuori = prima.getBoundingClientRect().top < sopraFissa();
+    }
+    state.ui.espanso = $esp.checked; save(); rerender();
+    const box = $view.querySelector('.tabbed');
+    if (box && sez) {
+      if ($esp.checked && (!primaSez || fuori)) portaA(document.getElementById('pane_' + sez.dataset.pane));
+      else if (!$esp.checked && box.getBoundingClientRect().top < sopraFissa()) portaA(box);
+    }
+    toast($esp.checked
+      ? ($view.querySelector('.tabbed, details.more') ? 'Vista completa: tutte le sezioni della scheda in una pagina, con i dettagli per esperti aperti.'
+        : 'Vista completa attiva. In questa schermata non c\'è niente da aprire: si vede nelle schede divise in sezioni.')
+      : 'Vista essenziale: una sezione alla volta, dettagli per esperti chiusi.');
+  });
 
   let toastT;
   function toast(msg) {
@@ -1534,7 +1584,7 @@
   }
   /* frecce sinistra/destra tra le tab */
   $view.addEventListener('keydown', (e) => {
-    const t = e.target; if (!t.classList || !t.classList.contains('tab') || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+    const t = e.target; if (!t.classList || !t.classList.contains('tab') || t.dataset.act !== 'tab' || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
     const all = [...t.parentElement.querySelectorAll('.tab')]; let i = all.indexOf(t);
     i = e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + all.length) % all.length;
     e.preventDefault(); all[i].focus(); attivaTab(all[i]);
@@ -1544,6 +1594,11 @@
     const b = e.target.closest('[data-act]'); if (!b) return;
     const act = b.dataset.act, id = b.dataset.id;
     if (act === 'tab') { attivaTab(b); return; }
+    if (act === 'jump') {                                   // Vista completa: porta alla sezione
+      const el = document.getElementById(b.dataset.pane);
+      if (el) salto = { pane: el, y: portaA(el, true) };
+      return;
+    }
     if (act === 'open-patient') { state.currentId = id; save(); }
     if (act === 'new-patient') {
       const n = Math.max(0, ...state.patients.map((p) => parseInt(p.codice, 10) || 0)) + 1;
